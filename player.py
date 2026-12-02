@@ -262,13 +262,18 @@ class PresenceDecision(BaseModel):
     """Hysteresis thresholds on the presence score (feature / empty-room floor)."""
     on_ratio: float = Field(gt=1, le=1000, allow_inf_nan=False)
     off_ratio: float = Field(ge=1, le=1000, allow_inf_nan=False)
-    min_duration_s: float = Field(ge=0, le=600, allow_inf_nan=False)
+    min_on_s: float = Field(ge=0, le=600, allow_inf_nan=False)
+    min_off_s: float = Field(ge=0, le=600, allow_inf_nan=False)
 
 
 def decision_params(saved: dict | None) -> frequency.PresenceDecisionParams:
     """The saved decision settings, or the defaults for any that are missing."""
     defaults = asdict(frequency.PresenceDecisionParams())
-    chosen = {key: float(value) for key, value in (saved or {}).items() if key in PresenceDecision.model_fields}
+    saved = dict(saved or {})
+    if "min_duration_s" in saved:  # one hold time for both directions, saved by an earlier version
+        hold = saved.pop("min_duration_s")
+        saved = {"min_on_s": hold, "min_off_s": hold, **saved}
+    chosen = {key: float(value) for key, value in saved.items() if key in PresenceDecision.model_fields}
     return frequency.PresenceDecisionParams(**{**defaults, **chosen})
 
 
@@ -322,6 +327,30 @@ def other_boards_presence(folder: Path, own_t0_ns: int, own_offset_s: float) -> 
         entry["t"] = presence["t"] + other_offset_s + (other_t0_ns - own_t0_ns) / 1e9 - own_offset_s
         entry["state"] = result["state"]
     return boards
+
+
+def presence_csv(presence: dict, response: dict, offset_s: float) -> str:
+    """One row per presence point: CSI time, video time, the three features, score, driver and state."""
+    names = {frequency.PRESENCE_UNKNOWN: "unknown", frequency.PRESENCE_ABSENT: "no_presence",
+             frequency.PRESENCE_PRESENT: "presence"}
+
+    def cell(value, digits=6):
+        return "" if value is None or not np.isfinite(value) else f"{float(value):.{digits}g}"
+
+    header = ["csi_t_s", "video_t_s", "motion_level", "breathing_share", "breathing_hz", "shape_distance_pct",
+              "score", "driver", "state"]
+    combined = response["combined"]["state"] if response["combined"] else None
+    if combined is not None:
+        header.append("all_boards_state")
+    lines = [",".join(header)]
+    for i, t in enumerate(presence["t"]):
+        row = [f"{t:.3f}", f"{t + offset_s:.3f}", cell(presence["level"][i]), cell(presence["breathing_share"][i]),
+               cell(presence["breathing_hz"][i]), cell(response["distance"][i]), cell(response["score"][i]),
+               response["driver"][i] or "", names[response["state"][i]]]
+        if combined is not None:
+            row.append(names[combined[i]])
+        lines.append(",".join(row))
+    return "\n".join(lines) + "\n"
 
 
 class PlayerSettings(BaseModel):
@@ -460,6 +489,15 @@ def create_app(data: dict) -> FastAPI:
         if baseline and baseline[1] <= baseline[0]:
             raise HTTPException(422, "end_s must be after start_s.")
         return save_presence_settings({"baseline": baseline})
+
+    @app.get("/api/presence/export.csv")
+    def export_presence():
+        """Every presence point with its features, score and state, for a spreadsheet or a script."""
+        response = presence_response(saved_presence_settings())
+        if response["state"] is None:
+            raise HTTPException(409, "Choose an empty-room baseline first.")
+        return Response(presence_csv(data["presence"], response, meta["sync_offset_ms"] / 1000), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="presence_{folder.name}.csv"'})
 
     @app.post("/api/presence/decision")
     def set_presence_decision(body: PresenceDecision):

@@ -58,6 +58,7 @@ async function loadPresence() {
     pres.loading = false;
     setPresenceStatus();
     buildPresencePlots();
+    updateBadges();
     queueRender();
   }
 }
@@ -74,7 +75,9 @@ function applyBaseline(result) {
   pres.combined = result.combined;
   $("presOn").value = result.decision.on_ratio;
   $("presOff").value = result.decision.off_ratio;
-  $("presHold").value = result.decision.min_duration_s;
+  $("presHoldOn").value = result.decision.min_on_s;
+  $("presHoldOff").value = result.decision.min_off_s;
+  $("presExport").hidden = !result.state;
 }
 
 function sendBaseline(body) { return sendPresence("api/presence/baseline", body); }
@@ -133,6 +136,14 @@ function setBadge(element, code, prefix) {
 }
 
 function updateBadges() {
+  const header = $("infoPresenceBox");
+  header.hidden = !pres.loaded;
+  if (pres.loaded) {
+    const own = stateAtCursor(pres.state);
+    const all = pres.combined ? stateAtCursor(pres.combined.state) : null;
+    setBadge($("infoPresence"), own, "");
+    if (all != null) $("infoPresence").textContent += ` · all ${PRES_STATE_NAME[all]}`;
+  }
   setBadge($("presBadge"), stateAtCursor(pres.state), "");
   const combined = $("presCombinedBadge");
   combined.hidden = !pres.combined;
@@ -331,15 +342,19 @@ function buildDecisionPlot(x) {
     extraDraw: pres.baseline ? null : drawPlotMessage("Choose an empty-room baseline to see the presence state"),
   });
   $("decisionNote").textContent = pres.decision
-    ? `orange dashed: on at ${pres.decision.on_ratio}×, grey: off below ${pres.decision.off_ratio}×, hold ${pres.decision.min_duration_s} s`
+    ? `orange dashed: on at ${pres.decision.on_ratio}×, grey: off below ${pres.decision.off_ratio}×, hold ${pres.decision.min_on_s} s on, ${pres.decision.min_off_s} s off`
     : "";
 }
 
 function sendDecision() {
-  const on = Number($("presOn").value), off = Number($("presOff").value), hold = Number($("presHold").value);
-  if (!(on > 1) || !(off >= 1) || !(hold >= 0)) { $("presStatus").textContent = "Not saved: on must be above 1, off at least 1."; return; }
+  const on = Number($("presOn").value), off = Number($("presOff").value);
+  const holdOn = Number($("presHoldOn").value), holdOff = Number($("presHoldOff").value);
+  if (!(on > 1) || !(off >= 1) || !(holdOn >= 0) || !(holdOff >= 0)) {
+    $("presStatus").textContent = "Not saved: on must be above 1, off at least 1, hold times 0 or more.";
+    return;
+  }
   if (off > on) { $("presStatus").textContent = "Not saved: off must not be above on."; return; }
-  sendPresence("api/presence/decision", { on_ratio: on, off_ratio: off, min_duration_s: hold });
+  sendPresence("api/presence/decision", { on_ratio: on, off_ratio: off, min_on_s: holdOn, min_off_s: holdOff });
 }
 
 // The other boards are moved onto this board's time with both offsets, so a new
@@ -349,6 +364,7 @@ async function presenceOffsetSaved() {
   try {
     applyBaseline(await (await fetch("api/presence/baseline")).json());
     if (presencePlotsVisible()) buildPresencePlots();
+    updateBadges();
     queueRender();
   } catch { /* the next load shows it */ }
 }
@@ -362,7 +378,9 @@ function initPresence() {
     sendBaseline({ start_s: center - half, end_s: center + half });
   };
   $("presBaselineClear").onclick = (event) => { event.target.blur(); sendBaseline({}); };
-  for (const id of ["presOn", "presOff", "presHold"]) $(id).onchange = sendDecision;
+  for (const id of ["presOn", "presOff", "presHoldOn", "presHoldOff"]) $(id).onchange = sendDecision;
+  // The header badge shows the call in every view, so the results load right away.
+  if (meta.presence) loadPresence();
   $("presBaselineSet").title = meta.presence
     ? `Uses the ${meta.presence.baseline_window_s} s centered on the current video frame`
     : "";
@@ -376,6 +394,11 @@ function showPresence() {
 
 function presencePlotsVisible() {
   return state.mode === "presence" && Object.keys(pres.plots).length > 0;
+}
+
+// Called on every frame in every view: keeps the header badge on the cursor.
+function updatePresenceBadge() {
+  if (pres.loaded) updateBadges();
 }
 
 // Redraws the cursor line; the data and axes stay as they are.

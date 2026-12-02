@@ -124,7 +124,7 @@ def test_all_features_share_one_time_grid_in_csi_time():
 
 # --- Decision: calibration, hysteresis, minimum duration, combining boards -----------------
 
-DECISION = frequency.PresenceDecisionParams(on_ratio=2.0, off_ratio=1.3, min_duration_s=5.0)
+DECISION = frequency.PresenceDecisionParams(on_ratio=2.0, off_ratio=1.3, min_on_s=5.0, min_off_s=5.0)
 UNKNOWN, ABSENT, PRESENT = frequency.PRESENCE_UNKNOWN, frequency.PRESENCE_ABSENT, frequency.PRESENCE_PRESENT
 
 
@@ -137,6 +137,17 @@ def test_states_need_the_minimum_duration_before_changing():
     assert (states[:4] == UNKNOWN).all() and (states[4:20] == ABSENT).all()  # first call also waits 5 s
     assert (states[20:24] == ABSENT).all() and (states[24:30] == PRESENT).all()
     assert (states[30:34] == PRESENT).all() and (states[34:] == ABSENT).all()
+
+
+def test_on_and_off_have_their_own_hold_times():
+    params = frequency.PresenceDecisionParams(on_ratio=2.0, off_ratio=1.3, min_on_s=3.0, min_off_s=10.0)
+    t = np.arange(60.0)
+    score = np.r_[np.full(10, 1.0), np.full(10, 5.0), np.full(6, 1.0), np.full(4, 5.0), np.full(30, 1.0)]
+    states = frequency.presence_states(t, score, params)
+    assert (states[:9] == UNKNOWN).all() and states[9] == ABSENT     # the first NO PRESENCE waits 10 s
+    assert states[11] == ABSENT and states[12] == PRESENT             # PRESENCE after 3 s
+    assert (states[20:30] == PRESENT).all()                            # a 6 s still spell does not end it
+    assert (states[30:39] == PRESENT).all() and states[39] == ABSENT   # 10 s below off ends it
 
 
 def test_hysteresis_keeps_presence_between_the_two_thresholds():

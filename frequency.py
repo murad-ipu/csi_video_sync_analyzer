@@ -487,7 +487,8 @@ PRESENCE_FEATURES = ("level", "breathing", "shape")
 class PresenceDecisionParams:
     on_ratio: float = 2.0          # score that turns NO PRESENCE into PRESENCE
     off_ratio: float = 1.3         # score below which PRESENCE turns into NO PRESENCE
-    min_duration_s: float = 5.0    # a new state must hold this long before it is taken
+    min_on_s: float = 5.0          # PRESENCE must hold this long before it is taken
+    min_off_s: float = 10.0        # NO PRESENCE must hold this long (a sleeper can stay still for a while)
     shape_floor_min: float = 0.5   # percent; the baseline's own shape spread is often far below noise
     floor_percentile: float = PresenceParams.floor_percentile
 
@@ -535,13 +536,13 @@ def presence_decision(t: np.ndarray, breathing_share: np.ndarray, level: np.ndar
 
 
 def presence_states(t: np.ndarray, score: np.ndarray, params: PresenceDecisionParams) -> np.ndarray:
-    """Hysteresis with a minimum duration, causal (each point only looks back).
+    """Hysteresis with minimum hold times, causal (each point only looks back).
 
     Moving up needs score >= on_ratio, moving down needs score < off_ratio, and the new
-    side must hold for min_duration_s (each point counts for one step) before the state
-    changes, so a change shows up min_duration_s after it began. Points without a score
-    are UNKNOWN and neither confirm nor cancel a pending change. The first state also
-    needs min_duration_s of agreeing points.
+    side must hold (each point counts for one step) for min_on_s to become PRESENCE or
+    min_off_s to become NO PRESENCE, so a change shows up that long after it began.
+    Points without a score are UNKNOWN and neither confirm nor cancel a pending change.
+    The first state also needs its hold time of agreeing points.
     """
     step = float(np.median(np.diff(t))) if t.size > 1 else 1.0
     states = np.full(t.size, PRESENCE_UNKNOWN, np.uint8)
@@ -561,7 +562,8 @@ def presence_states(t: np.ndarray, score: np.ndarray, params: PresenceDecisionPa
         else:
             if pending != wanted:
                 pending, since = wanted, t[i]
-            if t[i] - since + step >= params.min_duration_s - FLOAT_TOLERANCE:
+            hold = params.min_on_s if wanted == PRESENCE_PRESENT else params.min_off_s
+            if t[i] - since + step >= hold - FLOAT_TOLERANCE:
                 current, pending = wanted, None
         states[i] = current
     return states

@@ -278,6 +278,7 @@ function updateInfo() {
   $("infoDelta").textContent = `${((csiTime + state.offsetS - frameTime) * 1000).toFixed(1)} ms`;
   $("infoRssi").textContent = `${csiRssi[state.csi].toFixed(0)} dBm`;
   $("infoEspectre").textContent = espectreInfoText();
+  updatePresenceBadge();
   if (document.activeElement !== $("timeline")) $("timeline").value = state.frame;
 }
 

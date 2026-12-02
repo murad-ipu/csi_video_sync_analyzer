@@ -15,6 +15,7 @@
     <span><b>Difference</b> <output id="infoDelta">--</output></span>
     <span><b>RSSI</b> <output id="infoRssi">--</output></span>
     <span title="ESPectre detectors replayed offline on this recording: state and score at the current CSI frame"><b>ESPectre</b> <output id="infoEspectre">--</output></span>
+    <span id="infoPresenceBox" title="Presence call at the video cursor, from the empty-room baseline chosen in the Presence view" hidden><b>Room</b> <output id="infoPresence" class="presBadge small" data-state="none">--</output></span>
     <span id="infoStatus"></span>
   </header>
 
@@ -97,7 +98,9 @@
         <button id="presBaselineClear">Clear baseline</button>
         <label title="Score (feature / empty-room floor) that turns NO PRESENCE into PRESENCE">On at <input id="presOn" type="number" min="1.01" max="1000" step="0.1"></label>
         <label title="Score below which PRESENCE turns into NO PRESENCE">Off below <input id="presOff" type="number" min="1" max="1000" step="0.1"></label>
-        <label title="A new state must hold this long before it is taken">Hold <input id="presHold" type="number" min="0" max="600" step="1"> s</label>
+        <label title="PRESENCE must hold this long before it is taken">Hold on <input id="presHoldOn" type="number" min="0" max="600" step="1"> s</label>
+        <label title="NO PRESENCE must hold this long before it is taken; longer keeps a still sleeper from dropping out">Hold off <input id="presHoldOff" type="number" min="0" max="600" step="1"> s</label>
+        <a id="presExport" href="api/presence/export.csv" download title="Every presence point with its features, score and state, as CSV" hidden>Export CSV</a>
         <output id="presStatus" role="status"></output>
       </div>
       <div class="panel" id="panelDecision" hidden>

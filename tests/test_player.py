@@ -236,21 +236,21 @@ def test_presence_decision_is_saved_validated_and_kept_with_the_baseline(client,
     empty = client.get("/api/presence/baseline").json()
     assert empty["state"] is None and empty["decision"]["on_ratio"] == 2.0  # defaults without a baseline
 
-    body = client.post("/api/presence/decision", json={"on_ratio": 3.0, "off_ratio": 1.5, "min_duration_s": 2.0})
+    body = client.post("/api/presence/decision", json={"on_ratio": 3.0, "off_ratio": 1.5, "min_on_s": 2.0, "min_off_s": 8.0})
     assert body.status_code == 200 and body.json()["decision"]["on_ratio"] == 3.0
     response = client.post("/api/presence/baseline", json={"start_s": 8.0, "end_s": 20.0}).json()
     n_points = np.frombuffer(client.get("/api/array/pres_t").content, "<f8").size
     assert len(response["state"]) == len(response["score"]) == len(response["driver"]) == n_points
     assert set(response["state"]) <= {0, 1, 2} and response["state"][0] == 0
-    assert response["decision"]["min_duration_s"] == 2.0  # the baseline kept the decision settings
+    assert response["decision"]["min_off_s"] == 8.0  # the baseline kept the decision settings
     assert response["combined"] is None  # a single-board session
     saved = json.loads((folder / "session.json").read_text())["player_settings"]["presence"]
     assert saved["decision"]["off_ratio"] == 1.5 and saved["baseline"] == [8.0, 20.0]
 
-    bad = client.post("/api/presence/decision", json={"on_ratio": 1.5, "off_ratio": 2.0, "min_duration_s": 5})
+    bad = client.post("/api/presence/decision", json={"on_ratio": 1.5, "off_ratio": 2.0, "min_on_s": 5, "min_off_s": 5})
     assert bad.status_code == 422
-    assert client.post("/api/presence/decision", json={"on_ratio": 0.5, "off_ratio": 1, "min_duration_s": 5}).status_code == 422
-    client.post("/api/presence/decision", json={"on_ratio": 2.0, "off_ratio": 1.3, "min_duration_s": 5.0})
+    assert client.post("/api/presence/decision", json={"on_ratio": 0.5, "off_ratio": 1, "min_on_s": 5, "min_off_s": 5}).status_code == 422
+    client.post("/api/presence/decision", json={"on_ratio": 2.0, "off_ratio": 1.3, "min_on_s": 5.0, "min_off_s": 10.0})
     client.post("/api/presence/baseline", json={})
 
 
@@ -276,3 +276,25 @@ def test_presence_combines_the_boards_of_one_recording(tmp_path):
     both = board_a.get("/api/presence/baseline").json()
     assert both["combined"]["n_used"] == 1 and both["combined"]["boards"][0]["status"] == "ok"
     assert both["combined"]["state"] == both["state"]  # identical boards agree everywhere
+    csv_text = board_a.get("/api/presence/export.csv").text.splitlines()
+    assert csv_text[0].endswith(",state,all_boards_state")
+
+
+def test_presence_export_needs_a_baseline_and_lists_every_point(client):
+    assert client.get("/api/presence/export.csv").status_code == 409
+    response = client.post("/api/presence/baseline", json={"start_s": 8.0, "end_s": 20.0}).json()
+    export = client.get("/api/presence/export.csv")
+    assert export.status_code == 200 and "attachment" in export.headers["content-disposition"]
+    lines = export.text.strip().splitlines()
+    header = lines[0].split(",")
+    assert header[:2] == ["csi_t_s", "video_t_s"] and header[-1] == "state"
+    assert len(lines) - 1 == len(response["state"])
+    names = {0: "unknown", 1: "no_presence", 2: "presence"}
+    assert [line.split(",")[-1] for line in lines[1:]] == [names[s] for s in response["state"]]
+    client.post("/api/presence/baseline", json={})
+
+
+def test_one_saved_hold_time_from_an_earlier_version_applies_to_both_directions():
+    params = player.decision_params({"on_ratio": 3.0, "min_duration_s": 7.0})
+    assert params.on_ratio == 3.0 and params.min_on_s == params.min_off_s == 7.0
+    assert player.decision_params(None).min_off_s == 10.0
