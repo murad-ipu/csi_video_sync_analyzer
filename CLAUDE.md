@@ -8,6 +8,7 @@ A Windows tool that records WiFi CSI from an ESPectre Native board (ESP32, HTTP 
 
 - `record.py` handles capture and session finalization (CLI with an OpenCV preview window).
 - `player.py` is the FastAPI and uvicorn server for replay, plus the `--estimate-sync` mode.
+- `presence.py` labels each 0.5 s window presence or empty room (features from `frequency.compute_spectra`, empty-room calibration, hysteresis). Pure numpy except its CLI.
 - `timesync.py` holds the pure-numpy alignment math. It has no I/O.
 - `espectre_path.py` puts the sibling ESPectre clone on `sys.path`.
 - `static/` is a plain JS page with no build step. It uses a vendored uPlot and draws on canvas.
@@ -60,9 +61,14 @@ The `recording` and `quit` events gate everything. `stop_recording()` ends the r
 
 `load_session()` computes everything once: it selects subcarriers (drops null and guard bins), normalizes each frame by its mean (this removes AGC), and computes motion as the centered sliding-window variance. It then serializes each array to raw bytes. `meta.arrays` gives the dtype (`f8` or `f4`) for each name. The browser fetches `/api/meta` and `/api/array/{name}`, and does all lookups client-side with a binary search. The browser needs `requestVideoFrameCallback` (Chrome or Edge) for exact frames. `POST /api/sync_offset` (range ±2000 ms) persists the offset to `session.json`. If you add an array, add it in `load_session()` and to the fetch list in `app.js` `start()`.
 
+## Presence detector
+
+`presence.compute_features()` is the slow part (two STFT passes); the player computes it once per process and only re-scores when settings change (`POST /api/presence`, saved under `presence` in `session.json`). A settings change that cannot be calibrated returns 400 and is not saved. Window times are CSI time; the page adds the offset. Keep `decide()` causal apart from the back-fill of a confirmed change, so it can later run live.
+
 ## Tests
 
 - `test_timesync.py`: unit tests on synthetic data.
 - `test_player.py`: signal functions, the FastAPI `TestClient`, and the sync estimate on a demo session.
 - `test_recorder_end_to_end.py`: a module-scoped fixture records 6 s from `FakeBoard` (a local HTTP server that emits V8 frames in bursts with a 40 ppm drift) and `SyntheticCamera`, then checks every output file.
+- `test_presence.py`: decisions, features and calibration on `presence_synth.py` (empty, walking and still-person stretches), and the presence API.
 - `make_demo_session.py`: both a CLI and a test helper.

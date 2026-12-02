@@ -14,6 +14,7 @@
     <span><b>CSI</b> <output id="infoCsi">--</output></span>
     <span><b>Difference</b> <output id="infoDelta">--</output></span>
     <span><b>RSSI</b> <output id="infoRssi">--</output></span>
+    <span><b>Room</b> <output id="presenceBadge" class="badge" data-state="unknown">--</output> <output id="presenceScore"></output></span>
     <span id="infoStatus"></span>
   </header>
 
@@ -91,6 +92,31 @@
     </section>
   </main>
 
+  <section id="presenceBar" aria-label="Presence over the whole session">
+    <div class="title">
+      <span>Presence over the session: amber presence, blue empty, white score, dashed enter and exit thresholds, shaded calibration</span>
+      <output id="presenceHover"></output>
+    </div>
+    <canvas id="presenceStrip"></canvas>
+    <details id="presenceSettings">
+      <summary>Presence settings</summary>
+      <div class="presenceForm">
+        <label title="A stretch of the session with nobody in the room, in session seconds">Empty room from <input id="calStart" type="number" step="0.5" min="0" value="0"> to <input id="calEnd" type="number" step="0.5" min="0" value="30"> s</label>
+        <button id="presenceMarkEmpty" title="Use the 30 s that start at the current video frame">30 s from here</button>
+        <label title="Score needed to switch to presence">Enter <input id="presEnter" type="number" step="0.5" min="0" value="4"></label>
+        <label title="Score below which presence can end">Exit <input id="presExit" type="number" step="0.5" min="0" value="2"></label>
+        <label title="Presence must hold this long before it counts">Min on <input id="presMinOn" type="number" step="1" min="0" value="3"> s</label>
+        <label title="Emptiness must hold this long before it counts">Min off <input id="presMinOff" type="number" step="1" min="0" value="10"> s</label>
+        <label title="Power 0.5-10 Hz over 2 s"><input id="feat_motion" type="checkbox" checked> Motion</label>
+        <label title="Power 0.1-0.5 Hz of PCA 1 over 10 s"><input id="feat_breathing" type="checkbox" checked> Breathing</label>
+        <label title="Change of the mean amplitude across subcarriers from the empty room"><input id="feat_profile" type="checkbox" checked> Profile</label>
+        <button id="presenceApply">Apply</button>
+        <a id="presenceCsv" href="api/presence.csv" download>Download CSV</a>
+        <output id="presenceStatus" role="status"></output>
+      </div>
+    </details>
+  </section>
+
   <footer id="controls">
     <button id="play" title="Space">Play</button>
     <div class="mode" role="group" aria-label="View">
@@ -120,6 +146,7 @@
   <script src="vendor/uPlot.iife.min.js"></script>
   <script src="frequency.js"></script>
   <script src="details.js"></script>
+  <script src="presence.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

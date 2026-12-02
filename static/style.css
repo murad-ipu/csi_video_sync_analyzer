@@ -13,7 +13,7 @@ html, body { height: 100%; margin: 0; }
 
 body {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   background: var(--page);
   color: var(--ink);
   font: 13px/1.35 system-ui, "Segoe UI", sans-serif;
@@ -122,7 +122,7 @@ canvas#waterfall, canvas#frame, canvas#spectrogram, canvas#spectrum { flex: 1 1 
 .detailsView.compact {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   gap: 4px 12px;
 }
 .detailsView.compact > .note { grid-column: 1 / -1; grid-row: 3; }
@@ -175,6 +175,36 @@ canvas#waterfall, canvas#frame, canvas#spectrogram, canvas#spectrum { flex: 1 1 
 .mode button:first-child { border-radius: 4px 0 0 4px; }
 .mode button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
 .mode button[aria-pressed="true"] { background: #1c5cab; border-color: #1c5cab; }
+
+#presenceBar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 8px 8px;
+  padding: 6px 8px;
+  background: var(--surface);
+  border-radius: 4px;
+}
+canvas#presenceStrip { width: 100%; height: 44px; display: block; cursor: pointer; }
+#presenceSettings summary { color: var(--muted); cursor: pointer; font-size: 12px; }
+.presenceForm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-top: 6px; }
+.presenceForm label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.presenceForm input[type="number"] {
+  width: 62px;
+  padding: 2px 4px;
+  color: var(--ink);
+  background: #2b2b29;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+}
+.presenceForm a { color: #7fb2ee; }
+#presenceStatus { color: var(--muted); }
+.badge { display: inline-block; min-width: 96px; padding: 0 8px; border-radius: 4px; text-align: center; font-weight: 600; }
+.badge[data-state="present"] { background: #e09a2b; color: #1a1a19; }
+.badge[data-state="empty"] { background: #34506e; color: var(--ink); }
+.badge[data-state="unknown"] { background: #2b2b29; color: var(--muted); }
+#presenceScore { color: var(--muted); }
 
 #controls {
   display: flex;

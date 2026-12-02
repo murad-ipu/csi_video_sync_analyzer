@@ -89,6 +89,55 @@ It shows the rhythm of how active the scene is, not the rhythm of the signal its
 
 For breathing and walking, the Mean and PCA options are usually more informative.
 
+## Presence vs empty room
+
+The bar under the video and charts labels every 0.5 s of the session as **presence** (amber) or **no presence** (blue), and the header's **Room** badge shows the state at the current video frame. Click the bar to jump there. Hover it to see the score and each feature's value.
+
+### What it measures
+
+Each 0.5 s step looks at three features of the CSI amplitude, each in dB:
+
+| Feature | What it is | What raises it |
+| --- | --- | --- |
+| Motion | Power between 0.5 and 10 Hz over 2 s, averaged over subcarriers | Walking, turning, moving an arm |
+| Breathing | Power between 0.1 and 0.5 Hz of PCA 1 over 10 s | The chest of a still or sleeping person, about 6 to 30 breaths a minute |
+| Profile | How far the mean amplitude across subcarriers is from the empty room's | A body in the room, even when it does not move, because it changes the reflections |
+
+Calibration measures the median and spread of each feature in a stretch you say is empty. Each window's feature then becomes a z score: how many spreads it is above the empty room. The **score** is the largest z of the enabled features. The state switches to presence when the score reaches **Enter** and stays there for **Min on** seconds. It switches back when the score stays under **Exit** for **Min off** seconds. The gap between Enter and Exit and the two minimum times stop the state from flickering.
+
+Because the whole recording is known, a change is drawn from the moment it began. A live detector would report it Min on or Min off seconds later. The breathing window is 10 s long, so changes can appear up to about 5 s early or late, and the first and last 5 s of a recording have no breathing value.
+
+### Calibrate
+
+You need a stretch of at least 10 s, preferably 30 to 60 s, with nobody in the room and nothing moving (doors, fans, curtains).
+
+1. Record the empty room first, then enter. Or step to an empty part of an existing recording.
+2. Open **Presence settings** under the bar. Type the empty stretch in **Empty room from / to** (session seconds), or step the video to its start and press **30 s from here**.
+3. Press **Apply**. The shaded part of the bar is the calibration stretch. It must show blue.
+4. Check a stretch where you know someone is present. If it shows blue, lower **Enter** (and **Exit**). If empty parts show amber, raise them or calibrate on a longer, more typical empty stretch.
+
+The default is the first 30 s of the recording, with Enter 4, Exit 2, Min on 3 s and Min off 10 s. Settings are saved under `presence` in `session.json`. **Download CSV** gives one row per window: time, state, score, each feature in dB and each z score.
+
+Calibrate again whenever the board, the access point or the furniture moves, because the empty room's profile changes with them.
+
+### Command line
+
+```powershell
+python presence.py sessions\<folder>                          # settings from session.json, else the first 30 s
+python presence.py sessions\<folder> --calibrate 0 60         # empty from 0 s to 60 s
+python presence.py sessions\<folder> --save-calibration room.json
+python presence.py sessions\<other> --calibration room.json   # reuse an empty-room baseline from the same setup
+```
+
+It prints each presence and empty stretch and writes `presence.csv` in the session folder (`--out` to change). `--enter`, `--exit`, `--min-on`, `--min-off` and `--features motion,breathing,profile` override the settings, and `--save-settings` stores them for the player.
+
+### Limits
+
+- A sleeping or very still person is the hard case. Their motion is near the empty room's, so detection rests on breathing and the profile. Breathing gives a small signal, and it gets weaker with distance from the line between the board and the access point and with blankets.
+- Profile is sensitive to anything that changes the room: a door left open, a chair moved, a phone on the desk. Over hours it can also drift with temperature. If empty stretches turn amber long after calibration, turn Profile off or calibrate again.
+- Each room, board position and access point needs its own calibration. A threshold that works in one does not transfer.
+- The detector says something differs from the empty room, not that it is a person. A pet, a fan or a robot vacuum also counts as presence.
+
 ## CSI details
 
 The **Details** button next to Time and Frequency shows what `csi.npz` holds for the CSI frame currently matched to the video, the same frame the header calls "CSI frame". The **CSI details** checkbox in the footer shows the same in a smaller panel under the video, so you can keep the charts on screen. Both follow playback, frame stepping, Shift+arrow CSI stepping, the timeline, and the sync offset. The player remembers the view and the checkbox per session.
@@ -140,12 +189,14 @@ python player.py sessions\<folder> --estimate-sync
 | `diagnostics.csv` | `/diagnostics` once per second. A field the firmware does not report stays empty |
 | `session.json` | Times, counts, rates, camera settings, clock fit, `sync_offset_ms`, and `player_settings` (the player's view, CSI details checkbox, and frequency settings) |
 | `frequency_cache\` | Results saved by the player's frequency mode. Safe to delete |
+| `presence.csv` | Written by `presence.py`: one row per window with state, score and features |
 
 ## Project files
 
 - `record.py` runs the camera, encoder, CSI, and diagnostics threads and shows the live window. It writes crash-safe files during recording and converts them to their final form at the end. CSI capture is `DirectRawCSIReceiver` from the ESPectre clone.
 - `player.py` computes the CSI signals once at startup and serves them with the video through a small FastAPI app. It also saves the sync offset and contains the automatic offset estimate.
 - `frequency.py` holds the frequency-mode processing and its disk cache, using only numpy. The motion signal and per-frame normalization live here too, shared with `player.py`.
+- `presence.py` holds the presence vs empty room detector (features, calibration, hysteresis) and its command line. It reuses the frequency-mode processing.
 - `timesync.py` holds the device-to-PC clock fit, the frame-to-CSI lookup, and the offset search. It has no hardware or file access, so it is tested with synthetic data.
 - `espectre_path.py` finds the ESPectre clone and adds it to `sys.path`. No ESPectre code is copied here.
 - `static/` is the web page. `app.js` draws the waterfall and current-frame plots on canvas and uses a local copy of uPlot for the motion and RSSI charts. `frequency.js` draws the frequency-mode panels the same way, and `details.js` fills the CSI details tables.

@@ -283,6 +283,8 @@ function render() {
   }
   updateChartWindows();
   updateDetails();
+  drawPresence();
+  updatePresenceBadge();
   updateInfo();
   renderTimes.push(performance.now() - started);
   if (renderTimes.length > 600) renderTimes.shift();
@@ -456,6 +458,7 @@ function bindControls() {
     resizeVisibleCharts();
     queueRender();
   }).observe($("right"));
+  new ResizeObserver(queueRender).observe($("presenceBar"));
 }
 
 async function start() {
@@ -475,6 +478,7 @@ async function start() {
   setOffset(meta.sync_offset_ms, false);
   initFrequency();
   initDetails();
+  initPresence();
   const saved = meta.player_settings || {};
   setDetailsPanel(saved.details_panel === true, false);
   setMode(saved.mode in MODE_PANELS ? saved.mode : "time", false);

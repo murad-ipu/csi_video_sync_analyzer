@@ -8,6 +8,7 @@ arrays, so the page never waits for the server while you scrub or step.
 """
 
 import argparse
+import io
 import json
 import re
 import socket
@@ -26,6 +27,7 @@ from pydantic import BaseModel, Field, field_validator
 
 import espectre_path
 import frequency
+import presence
 import timesync
 from frequency import MOTION_WINDOW_S, motion_signal, normalize_per_frame, select_subcarriers
 from record import read_json, write_json_atomic
@@ -137,7 +139,7 @@ def load_session(folder: Path, repo=None) -> dict:
     }
     return {
         "folder": folder, "meta": meta, "payloads": payloads, "frame_t_s": frame_t_s,
-        "csi_t_s": csi_t_s, "normalized": normalized,
+        "csi_t_s": csi_t_s, "normalized": normalized, "amplitude": raw,
     }
 
 
@@ -175,6 +177,16 @@ class FrequencySettings(FrequencyRequest):
     color_auto: bool
     color_min: float = Field(ge=-400, le=400, allow_inf_nan=False)
     color_max: float = Field(ge=-400, le=400, allow_inf_nan=False)
+
+
+class PresenceSettings(BaseModel):
+    calibration_start_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    calibration_end_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    enter_threshold: float = Field(default=4.0, ge=0, le=1000, allow_inf_nan=False)
+    exit_threshold: float = Field(default=2.0, ge=0, le=1000, allow_inf_nan=False)
+    min_on_s: float = Field(default=3.0, ge=0, le=600, allow_inf_nan=False)
+    min_off_s: float = Field(default=10.0, ge=0, le=600, allow_inf_nan=False)
+    features: list[Literal["motion", "breathing", "profile"]] = Field(default=list(presence.FEATURES), min_length=1)
 
 
 class PlayerSettings(BaseModel):
@@ -251,6 +263,43 @@ def create_app(data: dict) -> FastAPI:
         if not frequency.cache_path(folder, key).is_file():
             raise HTTPException(404, "unknown result")
         return Response(frequency.read_cached_array(folder, key, name), media_type="application/octet-stream")
+
+    presence_features = {}  # computed on first use, then kept: only the scoring depends on the settings
+
+    def run_presence(raw: dict) -> dict:
+        try:
+            settings = presence.DetectorSettings.from_dict(raw)
+            with compute_lock:
+                if not presence_features:
+                    presence_features.update(presence.compute_features(data["csi_t_s"], amplitude))
+            return presence.detect(presence_features, settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    def saved_presence_settings() -> dict:
+        with write_lock:
+            return read_json(folder / "session.json").get("presence", {})
+
+    @app.get("/api/presence")
+    def get_presence():
+        return presence.to_json(run_presence(saved_presence_settings()))
+
+    @app.post("/api/presence")
+    def set_presence(body: PresenceSettings):
+        settings = body.model_dump()
+        result = run_presence(settings)  # a setting that cannot be calibrated is not saved
+        with write_lock:
+            session = read_json(folder / "session.json")
+            session["presence"] = settings
+            write_json_atomic(folder / "session.json", session)
+        return presence.to_json(result)
+
+    @app.get("/api/presence.csv")
+    def get_presence_csv():
+        text = io.StringIO()
+        presence.write_csv(run_presence(saved_presence_settings()), text)
+        return Response(text.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{folder.name}_presence.csv"'})
 
     app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
