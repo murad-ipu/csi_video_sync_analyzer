@@ -206,6 +206,17 @@ To choose the baseline, move the video to a moment when the room is empty and cl
 
 For trustworthy comparisons, record empty, still person, and empty again in one session, because separate recordings also differ by drift.
 
+### PRESENCE / NO PRESENCE
+
+Once a baseline is chosen, the top chart and the badge show a presence call. It is a heuristic built on the three features above, not a validated detector. The difference between an empty room and a still or sleeping person is small in the 0-2 Hz range, so every room and every board placement needs its own baseline, and the call should be checked against the video.
+
+- **Calibration:** each feature is divided by its empty-room floor, the 95th percentile over the baseline stretch. The breathing floor is never below the no-peak value, and the shape floor never below 0.5 %. So 1× means "as high as the empty room ever got".
+- **Score:** the largest of the three ratios. The hover names the feature that gave it.
+- **State:** the score must reach **On at** (default 2×) to switch to PRESENCE and fall below **Off below** (default 1.3×) to switch back. Between the two the state stays as it was (hysteresis). A new state must also **Hold** (default 5 s) before it is taken. The rule only looks back in time, so a change shows up about the hold time after it began. Points without a full window are UNKNOWN, as is everything before the first state has held.
+- **Several boards:** in a recording with several boards, a second badge and the thin strip at the top of the chart show all boards combined: PRESENCE if any board sees it, NO PRESENCE if at least one board has a state and none sees presence. Each board uses its own baseline, thresholds and sync offset, so open each board once with `--device <name>` and choose its baseline. The status line lists the boards left out and why.
+
+The thresholds are saved with the baseline in `player_settings.presence` (`decision`).
+
 ## Sync test
 
 1. Record 30 s. Stand so the camera sees you and the board.
@@ -260,6 +271,7 @@ ESPectre has no equivalent for these, so they are this app's own:
 | Signal subcarriers, per-frame normalization, 0.5 s motion signal | `frequency.py` (computed once by `analyze.py`) |
 | Spectrogram, band power, PCA | `frequency.py` |
 | Presence evidence: breathing peak share, channel shape and its baseline comparison, motion level | `frequency.py` (computed once by `analyze.py`) |
+| Presence decision: calibrated score, hysteresis state, several boards combined | `frequency.py` (computed by the player from the saved baseline) |
 | Video motion energy for `--estimate-sync` | `player.py` |
 | Live CSI rate, occupancy and fps in the recorder's status box | `record.py` |
 

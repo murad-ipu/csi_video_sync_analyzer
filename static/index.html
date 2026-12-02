@@ -91,9 +91,18 @@
         <div class="chart" id="chartBands"></div>
       </div>
       <div id="presenceControls" hidden>
+        <output id="presBadge" class="presBadge" data-state="none" title="State at the video cursor">NOT CALIBRATED</output>
+        <output id="presCombinedBadge" class="presBadge small" data-state="none" title="All boards of this recording: presence if any board sees it" hidden></output>
         <button id="presBaselineSet">Use 30 s around the cursor as empty baseline</button>
         <button id="presBaselineClear">Clear baseline</button>
+        <label title="Score (feature / empty-room floor) that turns NO PRESENCE into PRESENCE">On at <input id="presOn" type="number" min="1.01" max="1000" step="0.1"></label>
+        <label title="Score below which PRESENCE turns into NO PRESENCE">Off below <input id="presOff" type="number" min="1" max="1000" step="0.1"></label>
+        <label title="A new state must hold this long before it is taken">Hold <input id="presHold" type="number" min="0" max="600" step="1"> s</label>
         <output id="presStatus" role="status"></output>
+      </div>
+      <div class="panel" id="panelDecision" hidden>
+        <div class="title"><span title="Largest of the three features divided by its empty-room floor (95th percentile over the baseline). 1 = as high as the empty room got. Background: this board's state; top strip: all boards combined">Presence score and state (log scale) · <span id="decisionNote"></span></span><output id="hoverDecision"></output></div>
+        <div class="chart" id="chartDecision"></div>
       </div>
       <div class="panel" id="panelBreathing" hidden>
         <div class="title"><span title="Share of the slow (0.05-2 Hz) fluctuation held by one narrow peak at 9-30 per minute, over 30 s">Breathing peak share, 30 s window · <span id="breathingNote"></span></span><output id="hoverBreathing"></output></div>

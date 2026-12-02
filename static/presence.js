@@ -3,6 +3,8 @@
 // charts show the whole recording with the video cursor, and a click jumps the video there.
 // The empty-room baseline is chosen here and saved by the server, which also compares
 // every point with it. Times are CSI time; the sync offset is added when drawing.
+// The decision (PRESENCE / NO PRESENCE) is also computed by the server from the baseline
+// and the hysteresis settings; the page only draws it and shows the state at the cursor.
 // Loaded before app.js and uses its state and helpers, only from inside functions.
 "use strict";
 
@@ -10,11 +12,16 @@ const PRES_SERIES = "#3987e5";
 const PRES_REFERENCE = "#a8a7a1";
 const PRES_BASELINE_FILL = "rgba(25, 158, 112, 0.18)";
 const PRES_BASELINE_TEXT = "#5fc49b";
+const PRES_STATE_FILL = { 1: "rgba(29, 94, 72, 0.35)", 2: "rgba(184, 70, 31, 0.35)" };
+const PRES_STATE_STRIP = { 1: "#1d5e48", 2: "#b8461f" };
+const PRES_STATE_NAME = { 0: "UNKNOWN", 1: "NO PRESENCE", 2: "PRESENCE" };
+const PRES_STATE_KEY = { 0: "unknown", 1: "absent", 2: "present" };
 
 const pres = {
   loaded: false, loading: false, error: "",
   t: null, breathing: null, breathingHz: null, level: null,
   baseline: null, distance: null, floor: null,
+  decision: null, floors: null, score: null, driver: null, state: null, combined: null,
   plots: {},
 };
 
@@ -59,12 +66,23 @@ function applyBaseline(result) {
   pres.baseline = result.baseline;
   pres.distance = result.distance;
   pres.floor = result.level_floor;
+  pres.decision = result.decision;
+  pres.floors = result.floors;
+  pres.score = result.score;
+  pres.driver = result.driver;
+  pres.state = result.state;
+  pres.combined = result.combined;
+  $("presOn").value = result.decision.on_ratio;
+  $("presOff").value = result.decision.off_ratio;
+  $("presHold").value = result.decision.min_duration_s;
 }
 
-async function sendBaseline(body) {
+function sendBaseline(body) { return sendPresence("api/presence/baseline", body); }
+
+async function sendPresence(url, body) {
   $("presStatus").textContent = "Saving...";
   try {
-    const response = await fetch("api/presence/baseline", {
+    const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -89,7 +107,36 @@ function setPresenceStatus() {
     return;
   }
   const [start, end] = pres.baseline.map((t) => (t + state.offsetS).toFixed(1));
-  status.textContent = `Empty baseline: ${start} to ${end} s (green band). Click a chart to jump the video there.`;
+  let boards = "";
+  if (pres.combined) {
+    const left = pres.combined.boards.filter((b) => b.status !== "ok").map((b) => `${b.name}: ${b.status}`);
+    boards = ` All boards: ${pres.combined.n_used + 1} of ${pres.combined.boards.length + 1} used${left.length ? ` (${left.join("; ")})` : ""}.`;
+  }
+  status.textContent = `Empty baseline: ${start} to ${end} s (green band).${boards} A heuristic, not a validated detector: check it against the video.`;
+}
+
+// --- State at the cursor ------------------------------------------------------------
+function stateAtCursor(states) {
+  if (!states || !pres.t || pres.t.length === 0) return null;
+  const t = cursorTime() - state.offsetS, i = nearest(pres.t, t);
+  return Math.abs(pres.t[i] - t) <= 1.0 ? states[i] : 0;
+}
+
+function setBadge(element, code, prefix) {
+  if (code == null) {
+    element.dataset.state = "none";
+    element.textContent = `${prefix}NOT CALIBRATED`;
+    return;
+  }
+  element.dataset.state = PRES_STATE_KEY[code];
+  element.textContent = `${prefix}${PRES_STATE_NAME[code]}`;
+}
+
+function updateBadges() {
+  setBadge($("presBadge"), stateAtCursor(pres.state), "");
+  const combined = $("presCombinedBadge");
+  combined.hidden = !pres.combined;
+  if (pres.combined) setBadge(combined, stateAtCursor(pres.combined.state), "All boards: ");
 }
 
 // --- Charts -------------------------------------------------------------------------
@@ -126,11 +173,13 @@ function presenceX() {
   return Float64Array.from(pres.t, (t) => t + state.offsetS);
 }
 
-function makePresencePlot(id, { series, data, y, logValues, hover, extraDraw }) {
+function makePresencePlot(id, { series, data, y, logValues, yFormat, hover, extraDraw, underDraw }) {
   const element = $(id);
   const axis = { stroke: COLORS.muted, grid: { stroke: COLORS.line, width: 1 }, ticks: { show: false }, font: "11px system-ui" };
   // A log chart plots log10 of its values on a plain axis and labels the ticks with the real values.
-  const yValues = logValues
+  const yValues = yFormat
+    ? (u, ticks) => ticks.map(yFormat)
+    : logValues
     ? (u, ticks) => ticks.map((t) => (10 ** t).toExponential(1))
     : (u, ticks) => ticks.map((t) => Number(t.toPrecision(3)));
   const plot = new uPlot({
@@ -145,6 +194,7 @@ function makePresencePlot(id, { series, data, y, logValues, hover, extraDraw }) 
     ],
     series: [{}, ...series],
     hooks: {
+      drawClear: underDraw ? [underDraw] : [],
       draw: [drawBaselineBand, ...(extraDraw ? [extraDraw] : []), drawCursorLine],
       setCursor: [(u) => {
         const i = u.cursor.idx;
@@ -172,6 +222,8 @@ function buildPresencePlots() {
   if (!pres.loaded || state.mode !== "presence") return;  // a hidden chart would measure zero
   const x = presenceX(), info = meta.presence;
   const fmtShare = (v) => (v == null ? "--" : v.toFixed(3));
+
+  buildDecisionPlot(x);
 
   const breathing = nullable(pres.breathing);
   const flat = new Array(x.length).fill(info.flat_share);
@@ -224,6 +276,81 @@ function buildPresencePlots() {
   });
   $("breathingNote").textContent = `dashed: no peak at all (${info.flat_share.toFixed(3)})`;
   $("levelNote").textContent = pres.floor ? `dashed: the baseline's ${info.floor_percentile}th percentile` : "";
+  updateBadges();
+}
+
+// Background: this board's state per point; top strip: all boards combined.
+function drawStates(plot) {
+  if (!pres.state) return;
+  const ctx = plot.ctx, box = plot.bbox, ratio = window.devicePixelRatio || 1;
+  const step = meta.presence.step_s;
+  const span = (states, top, height, colors) => {
+    for (let i = 0; i < states.length; i++) {
+      const color = colors[states[i]];
+      if (!color) continue;
+      const x1 = plot.valToPos(pres.t[i] - step / 2 + state.offsetS, "x", true);
+      const x2 = plot.valToPos(pres.t[i] + step / 2 + state.offsetS, "x", true);
+      ctx.fillStyle = color;
+      ctx.fillRect(x1, top, Math.max(1, x2 - x1), height);
+    }
+  };
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(box.left, box.top, box.width, box.height);
+  ctx.clip();
+  span(pres.state, box.top, box.height, PRES_STATE_FILL);
+  if (pres.combined) span(pres.combined.state, box.top, 6 * ratio, PRES_STATE_STRIP);
+  ctx.restore();
+}
+
+function buildDecisionPlot(x) {
+  const score = pres.score ? nullable(pres.score).map((v) => (v != null && v > 0 ? Math.log10(v) : null)) : new Array(x.length).fill(null);
+  const on = pres.decision ? Math.log10(pres.decision.on_ratio) : null;
+  const off = pres.decision ? Math.log10(pres.decision.off_ratio) : null;
+  const [low, high] = presRange(score, [-1, 1]);
+  const names = { level: "motion level", breathing: "breathing", shape: "channel shape" };
+  pres.plots.decision = makePresencePlot("chartDecision", {
+    series: [
+      { stroke: PRES_SERIES, width: 1.6, points: { show: false } },
+      { stroke: "#e8a33b", width: 1, dash: [4, 4], points: { show: false } },
+      { stroke: PRES_REFERENCE, width: 1, dash: [4, 4], points: { show: false } },
+    ],
+    data: [x, score, new Array(x.length).fill(on), new Array(x.length).fill(off)],
+    y: [Math.min(low, off ?? 0, -0.3) - 0.1, Math.max(high, on ?? 0.3) + 0.1],
+    yFormat: (t) => `${Number((10 ** t).toPrecision(2))}×`,
+    hover: {
+      id: "hoverDecision",
+      text: (i) => {
+        if (!pres.state) return "choose a baseline first";
+        const value = pres.score[i] == null ? "no score" : `score ${pres.score[i].toFixed(2)} (${names[pres.driver[i]]})`;
+        const all = pres.combined ? ` · all boards ${PRES_STATE_NAME[pres.combined.state[i]]}` : "";
+        return `${value} · ${PRES_STATE_NAME[pres.state[i]]}${all}`;
+      },
+    },
+    underDraw: drawStates,
+    extraDraw: pres.baseline ? null : drawPlotMessage("Choose an empty-room baseline to see the presence state"),
+  });
+  $("decisionNote").textContent = pres.decision
+    ? `orange dashed: on at ${pres.decision.on_ratio}×, grey: off below ${pres.decision.off_ratio}×, hold ${pres.decision.min_duration_s} s`
+    : "";
+}
+
+function sendDecision() {
+  const on = Number($("presOn").value), off = Number($("presOff").value), hold = Number($("presHold").value);
+  if (!(on > 1) || !(off >= 1) || !(hold >= 0)) { $("presStatus").textContent = "Not saved: on must be above 1, off at least 1."; return; }
+  if (off > on) { $("presStatus").textContent = "Not saved: off must not be above on."; return; }
+  sendPresence("api/presence/decision", { on_ratio: on, off_ratio: off, min_duration_s: hold });
+}
+
+// The other boards are moved onto this board's time with both offsets, so a new
+// offset changes the combined state: ask the server again once it is saved.
+async function presenceOffsetSaved() {
+  if (!pres.loaded || !pres.combined) return;
+  try {
+    applyBaseline(await (await fetch("api/presence/baseline")).json());
+    if (presencePlotsVisible()) buildPresencePlots();
+    queueRender();
+  } catch { /* the next load shows it */ }
 }
 
 // --- Hooks called by app.js -----------------------------------------------------------
@@ -235,6 +362,7 @@ function initPresence() {
     sendBaseline({ start_s: center - half, end_s: center + half });
   };
   $("presBaselineClear").onclick = (event) => { event.target.blur(); sendBaseline({}); };
+  for (const id of ["presOn", "presOff", "presHold"]) $(id).onchange = sendDecision;
   $("presBaselineSet").title = meta.presence
     ? `Uses the ${meta.presence.baseline_window_s} s centered on the current video frame`
     : "";
@@ -253,6 +381,7 @@ function presencePlotsVisible() {
 // Redraws the cursor line; the data and axes stay as they are.
 function updatePresence() {
   if (!presencePlotsVisible()) return;
+  updateBadges();
   for (const plot of Object.values(pres.plots)) plot.redraw(false, false);
 }
 
@@ -264,7 +393,7 @@ function applyPresenceOffset() {
 
 function resizePresencePlots() {
   if (!presencePlotsVisible()) return;
-  for (const [name, id] of [["breathing", "chartBreathing"], ["shape", "chartShape"], ["level", "chartLevel"]]) {
+  for (const [name, id] of [["decision", "chartDecision"], ["breathing", "chartBreathing"], ["shape", "chartShape"], ["level", "chartLevel"]]) {
     const element = $(id);
     pres.plots[name].setSize({ width: element.clientWidth, height: element.clientHeight });
   }

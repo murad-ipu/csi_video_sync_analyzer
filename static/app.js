@@ -20,7 +20,7 @@ const MODE_PANELS = {
   time: ["panelWaterfall", "panelFrame", "panelMotion", "panelEspectre"],
   frequency: ["freqControls", "panelSpectrogram", "panelSpectrum", "panelBands"],
   details: ["panelDetails"],
-  presence: ["presenceControls", "panelBreathing", "panelShape", "panelLevel"],
+  presence: ["presenceControls", "panelDecision", "panelBreathing", "panelShape", "panelLevel"],
 };
 let meta, frameT, framePts, csiT, csiRssi, ampRaw, ampNorm, chartT, chartMotion, chartRssi, chartX;
 let bins, K, motionPlot, rssiPlot;
@@ -422,6 +422,7 @@ function setOffset(ms, save) {
         body: JSON.stringify({ sync_offset_ms: ms }),
       });
       $("offsetSaved").textContent = response.ok ? "saved" : "not saved";
+      if (response.ok) presenceOffsetSaved();
     } catch {
       $("offsetSaved").textContent = "not saved";
     }
@@ -468,6 +469,7 @@ function bindControls() {
     };
     const handler = handlers[event.key];
     if (!handler) return;
+    if (event.target.matches?.("input[type=number], input[type=text]")) return;  // typing a value
     event.preventDefault();  // keeps sliders and the page from reacting too
     handler();
   }, true);
