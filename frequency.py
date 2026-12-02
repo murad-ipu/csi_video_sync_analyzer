@@ -468,3 +468,126 @@ def presence_baseline(t: np.ndarray, shape: np.ndarray, level: np.ndarray, start
         "level_floor": float(np.percentile(levels, floor_percentile)) if levels.size else None,
         "n_points": int(rows.sum()),
     }
+
+
+# --- Presence decision ------------------------------------------------------------------
+# A PRESENCE / NO PRESENCE call built on the evidence above and on an empty-room baseline
+# chosen in the player. Each feature is divided by its own floor measured on that baseline,
+# so 1.0 means "as high as the empty room ever got" and the score is the largest of the
+# three ratios. Hysteresis and a minimum duration keep the state from flickering.
+# This is a heuristic for comparing with the video, not a validated detector: the
+# difference between an empty room and a still or sleeping person is small, and every
+# room (and every board placement) needs its own baseline.
+
+PRESENCE_UNKNOWN, PRESENCE_ABSENT, PRESENCE_PRESENT = 0, 1, 2   # same codes as ESPectre's 0/1/2
+PRESENCE_FEATURES = ("level", "breathing", "shape")
+
+
+@dataclass(frozen=True)
+class PresenceDecisionParams:
+    on_ratio: float = 2.0          # score that turns NO PRESENCE into PRESENCE
+    off_ratio: float = 1.3         # score below which PRESENCE turns into NO PRESENCE
+    min_duration_s: float = 5.0    # a new state must hold this long before it is taken
+    shape_floor_min: float = 0.5   # percent; the baseline's own shape spread is often far below noise
+    floor_percentile: float = PresenceParams.floor_percentile
+
+
+def _baseline_floor(values: np.ndarray, rows: np.ndarray, percentile: float) -> float | None:
+    picked = values[rows & np.isfinite(values)]
+    return float(np.percentile(picked, percentile)) if picked.size else None
+
+
+def presence_decision(t: np.ndarray, breathing_share: np.ndarray, level: np.ndarray, shape: np.ndarray,
+                      flat_share: float, start_s: float, end_s: float,
+                      params: PresenceDecisionParams = PresenceDecisionParams()) -> dict:
+    """Score and state for every presence point, calibrated on the empty stretch [start_s, end_s].
+
+    Floors, all measured on the stretch at floor_percentile:
+      level      the motion level (movement, fidgets)
+      breathing  the breathing peak share, never below flat_share (a spectrum with no peak)
+      shape      the shape distance, never below shape_floor_min
+    score = the largest of feature / floor; NaN where no feature has a value.
+    driver = which feature gave the score (index into PRESENCE_FEATURES, -1 for none).
+    """
+    base = presence_baseline(t, shape, level, start_s, end_s, params.floor_percentile)
+    distance = base["distance"]
+    rows = (t >= start_s - FLOAT_TOLERANCE) & (t <= end_s + FLOAT_TOLERANCE)
+    breathing_floor = max(_baseline_floor(breathing_share, rows, params.floor_percentile) or 0.0, flat_share)
+    shape_floor = max(_baseline_floor(distance, rows, params.floor_percentile) or 0.0, params.shape_floor_min)
+    floors = {"level": base["level_floor"], "breathing": breathing_floor, "shape": shape_floor}
+
+    ratios = np.full((len(PRESENCE_FEATURES), t.size), np.nan)
+    for row, (name, values) in enumerate(zip(PRESENCE_FEATURES, (level, breathing_share, distance))):
+        floor = floors[name]
+        if floor is not None and floor > 0:
+            ratios[row] = np.asarray(values, np.float64) / floor
+    known = np.isfinite(ratios).any(axis=0)
+    score = np.full(t.size, np.nan)
+    driver = np.full(t.size, -1, np.int8)
+    if known.any():
+        filled = np.where(np.isfinite(ratios), ratios, -np.inf)[:, known]
+        driver[known] = np.argmax(filled, axis=0)
+        score[known] = filled[driver[known], np.arange(filled.shape[1])]
+    return {
+        "score": score.astype(np.float32), "driver": driver, "distance": distance,
+        "state": presence_states(t, score, params), "floors": floors, "n_points": base["n_points"],
+    }
+
+
+def presence_states(t: np.ndarray, score: np.ndarray, params: PresenceDecisionParams) -> np.ndarray:
+    """Hysteresis with a minimum duration, causal (each point only looks back).
+
+    Moving up needs score >= on_ratio, moving down needs score < off_ratio, and the new
+    side must hold for min_duration_s (each point counts for one step) before the state
+    changes, so a change shows up min_duration_s after it began. Points without a score
+    are UNKNOWN and neither confirm nor cancel a pending change. The first state also
+    needs min_duration_s of agreeing points.
+    """
+    step = float(np.median(np.diff(t))) if t.size > 1 else 1.0
+    states = np.full(t.size, PRESENCE_UNKNOWN, np.uint8)
+    current = PRESENCE_UNKNOWN
+    pending, since = None, 0.0
+    for i, value in enumerate(score):
+        if not np.isfinite(value):
+            continue
+        if current == PRESENCE_PRESENT:
+            wanted = PRESENCE_ABSENT if value < params.off_ratio else PRESENCE_PRESENT
+        elif current == PRESENCE_ABSENT:
+            wanted = PRESENCE_PRESENT if value >= params.on_ratio else PRESENCE_ABSENT
+        else:
+            wanted = PRESENCE_PRESENT if value >= params.on_ratio else PRESENCE_ABSENT
+        if wanted == current:
+            pending = None
+        else:
+            if pending != wanted:
+                pending, since = wanted, t[i]
+            if t[i] - since + step >= params.min_duration_s - FLOAT_TOLERANCE:
+                current, pending = wanted, None
+        states[i] = current
+    return states
+
+
+def combine_presence(own_t: np.ndarray, others: list[tuple[np.ndarray, np.ndarray]], own_state: np.ndarray,
+                     max_gap_s: float = 0.5) -> np.ndarray:
+    """One state for several boards, on the first board's grid.
+
+    others holds (t, state) for every other board, with t already moved onto own_t's time
+    axis. Each own point takes the other board's nearest point within max_gap_s, else
+    UNKNOWN. Rule: PRESENCE if any board says so; NO PRESENCE if at least one board knows
+    and none says PRESENCE; UNKNOWN otherwise.
+    """
+    stack = [np.asarray(own_state, np.uint8)]
+    for t, state in others:
+        picked = np.full(own_t.size, PRESENCE_UNKNOWN, np.uint8)
+        if t.size:
+            index = np.clip(np.searchsorted(t, own_t), 0, t.size - 1)
+            left = np.clip(index - 1, 0, t.size - 1)
+            index = np.where(np.abs(t[left] - own_t) <= np.abs(t[index] - own_t), left, index)
+            close = np.abs(t[index] - own_t) <= max_gap_s + FLOAT_TOLERANCE
+            picked[close] = state[index[close]]
+        stack.append(picked)
+    stack = np.vstack(stack)
+    combined = np.full(own_t.size, PRESENCE_UNKNOWN, np.uint8)
+    combined[(stack == PRESENCE_ABSENT).any(axis=0)] = PRESENCE_ABSENT
+    combined[(stack == PRESENCE_PRESENT).any(axis=0)] = PRESENCE_PRESENT
+    return combined

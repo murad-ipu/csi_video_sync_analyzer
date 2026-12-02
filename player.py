@@ -18,6 +18,7 @@ import re
 import socket
 import threading
 import webbrowser
+from dataclasses import asdict
 from pathlib import Path
 from typing import Literal
 
@@ -211,7 +212,7 @@ def load_session(folder: Path, repo=None, recompute: bool = False) -> dict:
     }
     return {
         "folder": folder, "video_path": video_dir / "video.mp4", "meta": meta, "payloads": payloads, "frame_t_s": frame_t_s,
-        "csi_t_s": csi_t_s, "normalized": normalized, "presence": presence,
+        "csi_t_s": csi_t_s, "normalized": normalized, "presence": presence, "t0_ns": t0_ns,
     }
 
 
@@ -255,6 +256,72 @@ class PresenceBaseline(BaseModel):
     """An empty-room stretch in CSI time (no sync offset). Both None clears it."""
     start_s: float | None = Field(default=None, ge=-1e6, le=1e6, allow_inf_nan=False)
     end_s: float | None = Field(default=None, ge=-1e6, le=1e6, allow_inf_nan=False)
+
+
+class PresenceDecision(BaseModel):
+    """Hysteresis thresholds on the presence score (feature / empty-room floor)."""
+    on_ratio: float = Field(gt=1, le=1000, allow_inf_nan=False)
+    off_ratio: float = Field(ge=1, le=1000, allow_inf_nan=False)
+    min_duration_s: float = Field(ge=0, le=600, allow_inf_nan=False)
+
+
+def decision_params(saved: dict | None) -> frequency.PresenceDecisionParams:
+    """The saved decision settings, or the defaults for any that are missing."""
+    defaults = asdict(frequency.PresenceDecisionParams())
+    chosen = {key: float(value) for key, value in (saved or {}).items() if key in PresenceDecision.model_fields}
+    return frequency.PresenceDecisionParams(**{**defaults, **chosen})
+
+
+def presence_states_for(presence: dict, settings: dict) -> dict | None:
+    """One board's presence decision from its saved settings, or None without a baseline."""
+    baseline = settings.get("baseline")
+    if presence is None or not baseline:
+        return None
+    return frequency.presence_decision(
+        presence["t"], presence["breathing_share"], presence["level"], presence["shape"],
+        presence["info"]["flat_share"], baseline[0], baseline[1], decision_params(settings.get("decision")))
+
+
+def other_boards_presence(folder: Path, own_t0_ns: int, own_offset_s: float) -> list[dict]:
+    """The presence states of the other boards of the same recording, moved onto this board's CSI time.
+
+    Only saved results are read: a board that was never analyzed, or has no baseline yet,
+    is listed with the reason and left out of the combined state.
+    """
+    video_dir = analyze.video_folder(folder)
+    if video_dir == folder:
+        return []
+    boards = []
+    for other in analyze.device_folders(video_dir):
+        if other == folder:
+            continue
+        entry = {"name": other.name, "status": "ok", "t": None, "state": None}
+        boards.append(entry)
+        manifest = analyze.read_manifest(other)
+        derived = other / analyze.DERIVED_DIR
+        if manifest is None or "presence.npz" not in manifest.get("files", []):
+            entry["status"] = "not analyzed (run analyze.py on the recording)"
+            continue
+        session = read_json(other / "session.json")
+        settings = session.get("player_settings", {}).get("presence", {})
+        with np.load(derived / "presence.npz") as stored:
+            presence = {key: stored[key] for key in stored.files if key != "info"}
+            presence["info"] = json.loads(str(stored["info"]))
+        try:
+            result = presence_states_for(presence, settings)
+        except ValueError as exc:
+            entry["status"] = f"baseline unusable: {exc}"
+            continue
+        if result is None:
+            entry["status"] = "no empty baseline yet (open it with --device)"
+            continue
+        with np.load(derived / "player_signals.npz") as stored:
+            other_t0_ns = int(stored["t0_ns"])
+        # Same video moment: other_t0 + (t + other_offset) = own_t0 + (t_own + own_offset).
+        other_offset_s = float(session.get("sync_offset_ms", 0)) / 1000
+        entry["t"] = presence["t"] + other_offset_s + (other_t0_ns - own_t0_ns) / 1e9 - own_offset_s
+        entry["state"] = result["state"]
+    return boards
 
 
 class PlayerSettings(BaseModel):
@@ -326,27 +393,64 @@ def create_app(data: dict) -> FastAPI:
             meta["player_settings"] = settings
         return settings
 
-    def presence_response(baseline) -> dict:
-        """The saved baseline and every point's comparison with it."""
+    def finite_list(values, digits=4):
+        # JSON has no NaN: points without a value become null.
+        return [None if not np.isfinite(v) else round(float(v), digits) for v in values]
+
+    def saved_presence_settings() -> dict:
+        with write_lock:
+            return read_json(folder / "session.json").get("player_settings", {}).get("presence", {})
+
+    def presence_response(settings: dict) -> dict:
+        """The saved baseline and decision settings, every point's comparison and state,
+        and the state combined with the recording's other boards."""
         presence = data["presence"]
         if presence is None:
             raise HTTPException(404, "This session has no presence results; rerun with --recompute.")
-        if not baseline:
-            return {"baseline": None, "distance": None, "level_floor": None}
-        start_s, end_s = baseline
+        params = decision_params(settings.get("decision"))
+        response = {"baseline": None, "distance": None, "level_floor": None, "decision": asdict(params),
+                    "floors": None, "score": None, "driver": None, "state": None, "combined": None}
         try:
-            result = frequency.presence_baseline(presence["t"], presence["shape"], presence["level"], start_s, end_s)
+            result = presence_states_for(presence, settings)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        # JSON has no NaN: points without a full window become null.
-        distance = [None if not np.isfinite(v) else round(float(v), 4) for v in result["distance"]]
-        return {"baseline": [start_s, end_s], "distance": distance, "level_floor": result["level_floor"]}
+        if result is None:
+            return response
+        response.update({
+            "baseline": list(settings["baseline"]),
+            "distance": finite_list(result["distance"]),
+            "level_floor": result["floors"]["level"],
+            "floors": result["floors"],
+            "score": finite_list(result["score"]),
+            "driver": [frequency.PRESENCE_FEATURES[i] if i >= 0 else None for i in result["driver"]],
+            "state": result["state"].tolist(),
+        })
+        boards = other_boards_presence(folder, data["t0_ns"], meta["sync_offset_ms"] / 1000)
+        if boards:
+            usable = [(board["t"], board["state"]) for board in boards if board["state"] is not None]
+            combined = frequency.combine_presence(presence["t"], usable, result["state"])
+            response["combined"] = {
+                "boards": [{"name": board["name"], "status": board["status"]} for board in boards],
+                "n_used": len(usable),
+                "state": combined.tolist(),
+            }
+        return response
+
+    def save_presence_settings(update: dict) -> dict:
+        """Check the new settings first, then save them under player_settings.presence."""
+        merged = {**saved_presence_settings(), **update}
+        response = presence_response(merged)
+        with write_lock:
+            session = read_json(folder / "session.json")
+            settings = session.setdefault("player_settings", {})
+            settings["presence"] = {**settings.get("presence", {}), **update}
+            write_json_atomic(folder / "session.json", session)
+            meta["player_settings"] = settings
+        return response
 
     @app.get("/api/presence/baseline")
     def get_presence_baseline():
-        with write_lock:
-            saved = read_json(folder / "session.json").get("player_settings", {}).get("presence", {})
-        return presence_response(saved.get("baseline"))
+        return presence_response(saved_presence_settings())
 
     @app.post("/api/presence/baseline")
     def set_presence_baseline(body: PresenceBaseline):
@@ -355,14 +459,13 @@ def create_app(data: dict) -> FastAPI:
         baseline = None if body.start_s is None else [body.start_s, body.end_s]
         if baseline and baseline[1] <= baseline[0]:
             raise HTTPException(422, "end_s must be after start_s.")
-        response = presence_response(baseline)  # checked before anything is saved
-        with write_lock:
-            session = read_json(folder / "session.json")
-            settings = session.setdefault("player_settings", {})
-            settings["presence"] = {"baseline": baseline}
-            write_json_atomic(folder / "session.json", session)
-            meta["player_settings"] = settings
-        return response
+        return save_presence_settings({"baseline": baseline})
+
+    @app.post("/api/presence/decision")
+    def set_presence_decision(body: PresenceDecision):
+        if body.off_ratio > body.on_ratio:
+            raise HTTPException(422, "off_ratio must not be above on_ratio.")
+        return save_presence_settings({"decision": body.model_dump()})
 
     @app.post("/api/frequency")
     def compute_frequency(body: FrequencyRequest):

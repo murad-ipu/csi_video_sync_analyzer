@@ -120,3 +120,69 @@ def test_all_features_share_one_time_grid_in_csi_time():
     for name in ("breathing_share", "breathing_hz", "level"):
         assert result[name].shape == result["t"].shape
     assert result["shape"].shape == (result["t"].size, K)
+
+
+# --- Decision: calibration, hysteresis, minimum duration, combining boards -----------------
+
+DECISION = frequency.PresenceDecisionParams(on_ratio=2.0, off_ratio=1.3, min_duration_s=5.0)
+UNKNOWN, ABSENT, PRESENT = frequency.PRESENCE_UNKNOWN, frequency.PRESENCE_ABSENT, frequency.PRESENCE_PRESENT
+
+
+def test_states_need_the_minimum_duration_before_changing():
+    t = np.arange(40.0)
+    score = np.ones(40)
+    score[10:13] = 5.0   # 3 s burst: too short
+    score[20:30] = 5.0   # 10 s: long enough
+    states = frequency.presence_states(t, score, DECISION)
+    assert (states[:4] == UNKNOWN).all() and (states[4:20] == ABSENT).all()  # first call also waits 5 s
+    assert (states[20:24] == ABSENT).all() and (states[24:30] == PRESENT).all()
+    assert (states[30:34] == PRESENT).all() and (states[34:] == ABSENT).all()
+
+
+def test_hysteresis_keeps_presence_between_the_two_thresholds():
+    t = np.arange(30.0)
+    score = np.r_[np.full(10, 3.0), np.full(10, 1.6), np.full(10, 1.0)]  # 1.6 is between off and on
+    states = frequency.presence_states(t, score, DECISION)
+    assert (states[4:24] == PRESENT).all() and (states[24:] == ABSENT).all()
+    # The same middle score never switches an empty room on.
+    rising = frequency.presence_states(t, np.r_[np.full(10, 1.0), np.full(20, 1.6)], DECISION)
+    assert (rising[4:] == ABSENT).all()
+
+
+def test_points_without_a_score_are_unknown_and_do_not_reset_a_pending_change():
+    t = np.arange(20.0)
+    score = np.r_[np.full(8, 1.0), 5.0, 5.0, np.nan, 5.0, 5.0, 5.0, np.full(6, 5.0)]
+    states = frequency.presence_states(t, score, DECISION)
+    assert states[10] == UNKNOWN
+    assert states[13] == PRESENT  # 8, 9, (gap), 11, 12, 13: five seconds since 8 counted per step
+
+
+def test_decision_calibrates_each_feature_on_the_empty_stretch():
+    t = timeline(180.0)
+    normalized = still_room(t)
+    occupied = t >= 90.0
+    normalized[occupied] = breathe(normalized[occupied], t[occupied], 0.25, depth=0.01)
+    motion = np.random.default_rng(5).exponential(1e-4, t.size).astype(np.float32)
+    evidence = frequency.compute_presence(t, normalized, motion)
+    result = frequency.presence_decision(evidence["t"], evidence["breathing_share"], evidence["level"],
+                                         evidence["shape"], evidence["info"]["flat_share"], 20.0, 50.0, DECISION)
+    points = evidence["t"]
+    assert result["floors"]["breathing"] >= evidence["info"]["flat_share"]
+    assert result["floors"]["shape"] >= DECISION.shape_floor_min
+    empty = (points >= 20) & (points <= 70)
+    assert (result["state"][empty] == ABSENT).all()
+    busy = (points >= 120) & (points <= 160)
+    assert (result["state"][busy] == PRESENT).all()
+    assert frequency.PRESENCE_FEATURES[np.bincount(result["driver"][busy]).argmax()] == "breathing"
+
+
+def test_combined_state_is_presence_if_any_board_sees_it():
+    own_t = np.arange(10.0)
+    own = np.array([UNKNOWN, ABSENT, ABSENT, ABSENT, PRESENT, ABSENT, UNKNOWN, UNKNOWN, ABSENT, ABSENT], np.uint8)
+    other_t = own_t + 0.3  # another board's grid, already on this board's time axis
+    other = np.array([ABSENT, ABSENT, PRESENT, ABSENT, ABSENT, ABSENT, UNKNOWN, ABSENT, ABSENT, ABSENT], np.uint8)
+    combined = frequency.combine_presence(own_t, [(other_t[:9], other[:9])], own)
+    assert combined.tolist() == [ABSENT, ABSENT, PRESENT, ABSENT, PRESENT, ABSENT, UNKNOWN, ABSENT, ABSENT, ABSENT]
+    # Too far from any point of the other board: that board does not count.
+    far = frequency.combine_presence(own_t, [(other_t + 5.0, other)], own)
+    assert far[0] == UNKNOWN and far[2] == ABSENT

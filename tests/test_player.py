@@ -229,3 +229,50 @@ def test_unfinished_session_points_to_recover(tmp_path):
     (tmp_path / "csi_stream.bin").write_bytes(b"x")
     with pytest.raises(SystemExit, match="--recover"):
         player.load_session(tmp_path)
+
+
+def test_presence_decision_is_saved_validated_and_kept_with_the_baseline(client, session):
+    folder, _ = session
+    empty = client.get("/api/presence/baseline").json()
+    assert empty["state"] is None and empty["decision"]["on_ratio"] == 2.0  # defaults without a baseline
+
+    body = client.post("/api/presence/decision", json={"on_ratio": 3.0, "off_ratio": 1.5, "min_duration_s": 2.0})
+    assert body.status_code == 200 and body.json()["decision"]["on_ratio"] == 3.0
+    response = client.post("/api/presence/baseline", json={"start_s": 8.0, "end_s": 20.0}).json()
+    n_points = np.frombuffer(client.get("/api/array/pres_t").content, "<f8").size
+    assert len(response["state"]) == len(response["score"]) == len(response["driver"]) == n_points
+    assert set(response["state"]) <= {0, 1, 2} and response["state"][0] == 0
+    assert response["decision"]["min_duration_s"] == 2.0  # the baseline kept the decision settings
+    assert response["combined"] is None  # a single-board session
+    saved = json.loads((folder / "session.json").read_text())["player_settings"]["presence"]
+    assert saved["decision"]["off_ratio"] == 1.5 and saved["baseline"] == [8.0, 20.0]
+
+    bad = client.post("/api/presence/decision", json={"on_ratio": 1.5, "off_ratio": 2.0, "min_duration_s": 5})
+    assert bad.status_code == 422
+    assert client.post("/api/presence/decision", json={"on_ratio": 0.5, "off_ratio": 1, "min_duration_s": 5}).status_code == 422
+    client.post("/api/presence/decision", json={"on_ratio": 2.0, "off_ratio": 1.3, "min_duration_s": 5.0})
+    client.post("/api/presence/baseline", json={})
+
+
+def test_presence_combines_the_boards_of_one_recording(tmp_path):
+    import shutil
+    recording = tmp_path / "rec"
+    make_demo_session.make_session(recording, 40.0, 0.0, width=160, height=120)
+    for name in ("a", "b"):
+        (recording / name).mkdir()
+        for file_name in ("csi.npz", "csi_meta.json", "session.json"):
+            shutil.copy(recording / file_name, recording / name / file_name)
+    for file_name in ("csi.npz", "csi_meta.json", "session.json"):
+        (recording / file_name).unlink()
+    board_a = TestClient(player.create_app(player.load_session(recording / "a")))
+    board_b = TestClient(player.create_app(player.load_session(recording / "b")))
+
+    first = board_a.post("/api/presence/baseline", json={"start_s": 8.0, "end_s": 20.0}).json()
+    assert first["combined"]["boards"][0]["name"] == "b" and first["combined"]["n_used"] == 0
+    assert "no empty baseline" in first["combined"]["boards"][0]["status"]
+    assert first["combined"]["state"] == first["state"]  # only this board counts
+
+    board_b.post("/api/presence/baseline", json={"start_s": 8.0, "end_s": 20.0})
+    both = board_a.get("/api/presence/baseline").json()
+    assert both["combined"]["n_used"] == 1 and both["combined"]["boards"][0]["status"] == "ok"
+    assert both["combined"]["state"] == both["state"]  # identical boards agree everywhere

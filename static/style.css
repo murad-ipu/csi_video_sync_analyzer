@@ -92,7 +92,7 @@ canvas#waterfall, canvas#frame, canvas#spectrogram, canvas#spectrum { flex: 1 1 
 
 #right[data-mode="frequency"] { grid-template-rows: auto minmax(0, 40fr) minmax(0, 28fr) minmax(0, 32fr); }
 #right[data-mode="details"] { grid-template-rows: minmax(0, 1fr); }
-#right[data-mode="presence"] { grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+#right[data-mode="presence"] { grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
 #right[data-mode="time"][data-espectre="on"] {
   grid-template-rows: minmax(0, 28fr) minmax(0, 20fr) minmax(0, 28fr) minmax(0, 24fr);
 }
@@ -212,7 +212,7 @@ button { min-width: 70px; cursor: pointer; }
   #right { grid-template-rows: 240px 180px 260px; }
   #right[data-mode="frequency"] { grid-template-rows: auto 240px 180px 260px; }
   #right[data-mode="details"] { grid-template-rows: 520px; }
-  #right[data-mode="presence"] { grid-template-rows: auto 220px 220px 220px; }
+  #right[data-mode="presence"] { grid-template-rows: auto 220px 220px 220px 220px; }
   #right[data-mode="time"][data-espectre="on"] { grid-template-rows: 240px 180px 260px 200px; }
   #videoBox { flex: 0 0 auto; }
   #detailsPanel { flex: 0 0 auto; height: 420px; }
@@ -222,3 +222,20 @@ button { min-width: 70px; cursor: pointer; }
 
 #presStatus { color: var(--muted); }
 #chartBreathing, #chartShape, #chartLevel { cursor: pointer; }
+
+/* Presence decision badge: the state at the video cursor. */
+.presBadge {
+  display: inline-block;
+  min-width: 128px;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+  background: #2b2b29;
+  color: var(--muted);
+}
+.presBadge.small { min-width: 0; font-weight: 500; font-size: 12px; }
+.presBadge[data-state="present"] { background: #b8461f; color: #fff; }
+.presBadge[data-state="absent"] { background: #1d5e48; color: #e6f5ee; }
+#presenceControls input[type="number"] { width: 58px; padding: 2px 4px; }
